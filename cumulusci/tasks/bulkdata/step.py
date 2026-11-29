@@ -30,6 +30,7 @@ from cumulusci.utils.xml import lxml_parse_string
 DEFAULT_BULK_BATCH_SIZE = 10_000
 DEFAULT_REST_BATCH_SIZE = 200
 MAX_REST_BATCH_SIZE = 200
+DEFAULT_HTTP_TIMEOUT = (10, 60)
 HIGH_PRIORITY_VALUE = 3
 LOW_PRIORITY_VALUE = 0.5
 csv.field_size_limit(2**27)  # 128 MB
@@ -80,20 +81,31 @@ class DataOperationJobResult(NamedTuple):
 def download_file(uri, bulk_api, *, chunk_size=8192):
     """Download the Bulk API result file for a single batch,
     and remove it when the context manager exits."""
+    handle, path = tempfile.mkstemp(text=False)
+    f = None
     try:
-        (handle, path) = tempfile.mkstemp(text=False)
-        resp = requests.get(uri, headers=bulk_api.headers(), stream=True)
-        resp.raise_for_status()
         f = os.fdopen(handle, "wb")
-        for chunk in resp.iter_content(chunk_size=chunk_size):  # VCR needs a chunk_size
-            # specific chunk_size seems to make no measurable perf difference
-            f.write(chunk)
+        with requests.get(
+            uri,
+            headers=bulk_api.headers(),
+            stream=True,
+            timeout=DEFAULT_HTTP_TIMEOUT,
+        ) as resp:
+            resp.raise_for_status()
+            for chunk in resp.iter_content(
+                chunk_size=chunk_size
+            ):  # VCR needs a chunk_size
+                # specific chunk_size seems to make no measurable perf difference
+                f.write(chunk)
 
         f.close()
-        with open(path, "r", newline="", encoding="utf-8") as f:
-            yield f
+        f = None
+        with open(path, "r", newline="", encoding="utf-8") as read_f:
+            yield read_f
     finally:
-        pathlib.Path(path).unlink()
+        if f is not None:
+            f.close()
+        pathlib.Path(path).unlink(missing_ok=True)
 
 
 class BulkJobMixin:
@@ -103,7 +115,9 @@ class BulkJobMixin:
         """Query for batches under job_id and return overall status
         inferred from batch-level status values."""
         uri = f"{self.bulk.endpoint}/job/{job_id}/batch"
-        response = requests.get(uri, headers=self.bulk.headers())
+        response = requests.get(
+            uri, headers=self.bulk.headers(), timeout=DEFAULT_HTTP_TIMEOUT
+        )
         response.raise_for_status()
         return self._parse_job_state(response.content)
 

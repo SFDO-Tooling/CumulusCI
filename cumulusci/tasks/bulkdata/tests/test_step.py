@@ -1,9 +1,11 @@
 import io
 import json
+import tempfile
 from itertools import tee
 from unittest import mock
 
 import pytest
+import requests
 import responses
 
 from cumulusci.core.exceptions import BulkDataException
@@ -55,6 +57,37 @@ class TestDownloadFile:
         with download_file(url, bulk_mock) as f:
             # make sure it was decoded as utf-8
             assert f.read() == "TEST\u2014"
+
+    @responses.activate
+    def test_download_file_cleans_up_on_http_error(self, monkeypatch, tmp_path):
+        url = "https://example.com/fail"
+        bulk_mock = mock.Mock()
+        bulk_mock.headers.return_value = {}
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+
+        responses.add(method="GET", url=url, status=500)
+        with pytest.raises(requests.exceptions.HTTPError):
+            with download_file(url, bulk_mock):
+                pass
+
+        assert list(tmp_path.iterdir()) == []
+
+    @mock.patch("cumulusci.tasks.bulkdata.step.requests.get")
+    def test_download_file_passes_default_timeout(self, mock_get):
+        from cumulusci.tasks.bulkdata.step import DEFAULT_HTTP_TIMEOUT
+
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = resp
+        resp.iter_content.return_value = [b"col\nval\n"]
+        mock_get.return_value = resp
+
+        bulk_mock = mock.Mock()
+        bulk_mock.headers.return_value = {}
+
+        with download_file("https://example.com/ok", bulk_mock) as f:
+            assert f.read() == "col\nval\n"
+
+        assert mock_get.call_args.kwargs["timeout"] == DEFAULT_HTTP_TIMEOUT
 
 
 class TestBulkDataJobTaskMixin:

@@ -280,7 +280,9 @@ class OrgConfig(BaseConfig):
         if not self._latest_api_version:
             headers = {"Authorization": "Bearer " + self.access_token}
             response = requests.get(
-                self.instance_url + "/services/data", headers=headers
+                self.instance_url + "/services/data",
+                headers=headers,
+                timeout=USERINFO_TIMEOUT,
             )
             try:
                 version = safe_json_from_response(response)[-1]["version"]
@@ -331,7 +333,9 @@ class OrgConfig(BaseConfig):
     def _load_userinfo(self):
         headers = {"Authorization": "Bearer " + self.access_token}
         response = requests.get(
-            self.instance_url + "/services/oauth2/userinfo", headers=headers
+            self.instance_url + "/services/oauth2/userinfo",
+            headers=headers,
+            timeout=USERINFO_TIMEOUT,
         )
         if response != self.config.get("userinfo", {}):
             config_data = safe_json_from_response(response)
