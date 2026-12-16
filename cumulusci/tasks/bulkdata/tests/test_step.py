@@ -540,6 +540,25 @@ class TestBulkApiDmlOperation:
             "Contact", contentType="JSON"
         )
         step.bulk.get_all_results_for_query_batch.assert_called_once_with("BATCH_ID")
+        query = step.bulk.query.call_args.args[1]
+        assert query.endswith("WHERE LastName IN ('Test1', 'Test2', 'Test3')")
+
+    def test_get_prev_record_values__escapes_quotes(self):
+        step = BulkApiDmlOperation(
+            sobject="Contact",
+            operation=DataOperationType.UPSERT,
+            api_options={"batch_size": 10, "update_key": "LastName"},
+            context=mock.Mock(),
+            fields=["LastName"],
+        )
+        step.bulk = mock.Mock()
+        step.bulk.get_all_results_for_query_batch.return_value = []
+
+        with mock.patch("json.load", side_effect=lambda result: result):
+            step.get_prev_record_values(iter([["O'Brien"]]))
+
+        query = step.bulk.query.call_args.args[1]
+        assert query.endswith("WHERE LastName IN ('O\\'Brien')")
 
     @mock.patch("cumulusci.tasks.bulkdata.step.download_file")
     def test_select_records_standard_strategy_success(self, download_mock):
@@ -1791,6 +1810,22 @@ class TestRestApiQueryOperation:
         ]
 
 
+def _rest_upsert_on_last_name():
+    context = mock.Mock()
+    context.sf.Contact.describe.return_value = {
+        "fields": [{"name": "LastName", "type": "string"}]
+    }
+    step = RestApiDmlOperation(
+        sobject="Contact",
+        operation=DataOperationType.UPSERT,
+        api_options={"batch_size": 10, "update_key": "LastName"},
+        context=context,
+        fields=["LastName"],
+    )
+    step.sf = mock.Mock()
+    return step
+
+
 class TestRestApiDmlOperation:
     @responses.activate
     def test_insert_dml_operation(self):
@@ -1902,6 +1937,28 @@ class TestRestApiDmlOperation:
             map(sorted, expected_record_values)
         )
         assert set(relevant_fields) == set(expected_relevant_fields)
+
+    @pytest.mark.parametrize(
+        "records,in_list",
+        [
+            ([["Aurora1"]], "('Aurora1')"),
+            ([["O'Brien"], ["Back\\slash"]], "('O\\'Brien', 'Back\\\\slash')"),
+        ],
+    )
+    def test_get_prev_record_values__soql_in_list(self, records, in_list):
+        step = _rest_upsert_on_last_name()
+        step.sf.query.return_value = {"records": []}
+
+        step.get_prev_record_values(iter(records))
+
+        query = step.sf.query.call_args.args[0]
+        assert query.endswith(f"WHERE LastName IN {in_list}")
+
+    def test_get_prev_record_values__no_keys_skips_query(self):
+        step = _rest_upsert_on_last_name()
+
+        assert step.get_prev_record_values(iter([[""]]))[0] == []
+        step.sf.query.assert_not_called()
 
     @responses.activate
     def test_select_records_standard_strategy_success(self):

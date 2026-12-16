@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 import requests
 import salesforce_bulk
+from simple_salesforce.format import quote_soql_value
 
 from cumulusci.core.enums import StrEnum
 from cumulusci.core.exceptions import BulkDataException
@@ -74,6 +75,12 @@ class DataOperationJobResult(NamedTuple):
 
     def simplify(self):
         return namedtuple_as_simple_dict(self)
+
+
+def _soql_in_list(values) -> str:
+    """Render values as a SOQL IN list. str(tuple) leaves a trailing comma on one
+    value and quotes the Python way, both of which Salesforce rejects."""
+    return "(" + ", ".join(quote_soql_value(value) for value in values) + ")"
 
 
 @contextmanager
@@ -424,10 +431,13 @@ class BulkApiDmlOperation(BaseDmlOperation, BulkJobMixin):
                 for rec in csv.DictReader([line.decode("utf-8") for line in batch])
             ]
 
+            update_key_values = [value for value in update_key_values if value]
+            if not update_key_values:
+                continue
+
             # Construct the SOQL query
             query_fields = ", ".join(relevant_fields)
-            query_values = ", ".join(f"'{value}'" for value in update_key_values)
-            query = f"SELECT {query_fields} FROM {self.sobject} WHERE {update_key} IN ({query_values})"
+            query = f"SELECT {query_fields} FROM {self.sobject} WHERE {update_key} IN {_soql_in_list(update_key_values)}"
 
             # Execute the query using Bulk API
             job_id = self.bulk.create_query_job(self.sobject, contentType="JSON")
@@ -816,13 +826,17 @@ class RestApiDmlOperation(BaseDmlOperation):
         )
 
         for chunk in iterate_in_chunks(self.api_options.get("batch_size"), records):
-            update_key_values = tuple(
-                filter(None, (self._record_to_json(rec)[update_key] for rec in chunk))
-            )
+            update_key_values = [
+                value
+                for value in (self._record_to_json(rec)[update_key] for rec in chunk)
+                if value
+            ]
+            if not update_key_values:
+                continue
 
             # Construct the query string
             query_fields = ", ".join(relevant_fields)
-            query = f"SELECT {query_fields} FROM {self.sobject} WHERE {update_key} IN {update_key_values}"
+            query = f"SELECT {query_fields} FROM {self.sobject} WHERE {update_key} IN {_soql_in_list(update_key_values)}"
 
             # Execute the query
             results = self.sf.query(query)
